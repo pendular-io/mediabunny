@@ -103,6 +103,8 @@ export class HlsSegmentedInput extends SegmentedInput {
 	neverRemovesSegments = false;
 	lastSegmentUpdateTime = -Infinity;
 	refreshInterval = 5; // Reasonable default in case the playlist doesn't specify it
+	hasLoadedSegmentsOnce = false;
+	lastUpdateAddedNoNewSegments = false;
 	segmentTimestampOffsetPromise: Promise<number> | null = null;
 
 	constructor(
@@ -136,7 +138,11 @@ export class HlsSegmentedInput extends SegmentedInput {
 
 	getRemainingWaitTimeMs() {
 		const elapsed = performance.now() - this.lastSegmentUpdateTime;
-		const result = Math.max(0, 1000 * this.refreshInterval - elapsed);
+		// Per RFC 8216 Section 6.3.4, reload at half the target duration when a reload added no new segments
+		const waitInterval = this.lastUpdateAddedNoNewSegments
+			? Math.max(0.5, this.refreshInterval / 2)
+			: this.refreshInterval;
+		const result = Math.max(0, 1000 * waitInterval - elapsed);
 
 		if (result <= 50) {
 			// If only a little bit of time is left, don't wait at all; this removes the chance for timing race
@@ -152,6 +158,9 @@ export class HlsSegmentedInput extends SegmentedInput {
 	 * segments by appending the new ones. Existing segments are never removed.
 	 */
 	async updateSegments() {
+		const previousSegmentCount = this.segments.length;
+		const wasFirstUpdate = !this.hasLoadedSegmentsOnce;
+
 		let lines = this.nextLines;
 		this.nextLines = null;
 
@@ -623,6 +632,12 @@ export class HlsSegmentedInput extends SegmentedInput {
 
 			this.firstAvailableSegmentIndex = firstAvailableIndex;
 		}
+
+		this.hasLoadedSegmentsOnce = true;
+		this.lastUpdateAddedNoNewSegments = !wasFirstUpdate
+			&& !this.streamHasEnded
+			&& this.segments.length > 0
+			&& this.segments.length === previousSegmentCount;
 	}
 
 	async getFirstSegment() {
